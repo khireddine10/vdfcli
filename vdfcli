@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+
+import sys
+import json
+import argparse
+import vdf
+from pathlib import Path
+
+
+EXIT_SUCCESS = 0
+EXIT_ERROR = 1
+EXIT_INTERRUPTED = 130  # Standard for SIGINT
+
+
+def read_input(files):
+    if files:
+        for file_path in files:
+            path = Path(file_path)
+            if not path.exists():
+                sys.stderr.write(f"Error: File not found: {file_path}\n")
+                sys.exit(EXIT_ERROR)
+            yield path.read_bytes()
+    else:
+        data = sys.stdin.buffer.read()
+        if not data:
+            sys.stderr.write("Error: No input provided (file or stdin required).\n")
+            sys.exit(EXIT_ERROR)
+        yield data
+
+
+def parse_vdf(data: bytes):
+    try:
+        return vdf.binary_loads(data)
+    except Exception:
+        pass
+
+    try:
+        return vdf.loads(data.decode("utf-8"))
+    except Exception as e:
+        sys.stderr.write(f"Error: Failed to parse VDF: {e}\n")
+        sys.exit(EXIT_ERROR)
+
+
+def to_json(args):
+    for data in read_input(args.files):
+        parsed = parse_vdf(data)
+        if args.compact:
+            print(json.dumps(parsed, separators=(",", ":")))
+        else:
+            print(json.dumps(parsed, indent=2))
+
+
+def to_vdf(args):
+    try:
+        if args.files:
+            raw = Path(args.files[0]).read_text()
+        else:
+            raw = sys.stdin.read()
+
+        data = json.loads(raw)
+
+    except Exception as e:
+        sys.stderr.write(f"Error: Invalid JSON input: {e}\n")
+        sys.exit(EXIT_ERROR)
+
+    try:
+        if args.binary:
+            output = vdf.binary_dumps(data)
+            sys.stdout.buffer.write(output)
+        else:
+            output = vdf.dumps(data, pretty=not args.compact)
+            print(output)
+
+    except Exception as e:
+        sys.stderr.write(f"Error: Failed to generate VDF: {e}\n")
+        sys.exit(EXIT_ERROR)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="vdfcli",
+        description="Convert Valve VDF (text/binary) to JSON and back."
+    )
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # VDF → JSON
+    p_to_json = subparsers.add_parser("to-json", help="Convert VDF to JSON")
+    p_to_json.add_argument("files", nargs="*", help="Input VDF file(s)")
+    p_to_json.add_argument("-c", "--compact", action="store_true",
+                           help="Compact JSON output")
+    p_to_json.set_defaults(func=to_json)
+
+    # JSON → VDF
+    p_to_vdf = subparsers.add_parser("to-vdf", help="Convert JSON to VDF")
+    p_to_vdf.add_argument("files", nargs="*", help="Input JSON file (or stdin)")
+    p_to_vdf.add_argument("-b", "--binary", action="store_true",
+                          help="Output binary VDF")
+    p_to_vdf.add_argument("-c", "--compact", action="store_true",
+                          help="Compact text VDF output")
+    p_to_vdf.set_defaults(func=to_vdf)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+        sys.exit(EXIT_SUCCESS)
+    except KeyboardInterrupt:
+        sys.stderr.write("\nInterrupted by user (Ctrl+C)\n")
+        sys.exit(EXIT_INTERRUPTED)
